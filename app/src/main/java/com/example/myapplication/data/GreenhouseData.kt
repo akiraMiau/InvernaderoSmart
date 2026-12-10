@@ -63,7 +63,7 @@ data class GreenhouseState(
     val controlMode: ControlMode = ControlMode.AUTOMATIC,
     val tempThreshold: Float = 30.0f, // Umbral configurable
     val isConnected: Boolean = false,
-    val isSimulationMode: Boolean = true, // Por defecto en modo simulación para pruebas iniciales
+    val isSimulationMode: Boolean = false, // Modo real con Firebase por defecto
     val connectedDeviceName: String? = null,
     val lastEmergencyAlert: String? = null,
     val isLoading: Boolean = true,    // Pantalla de carga (Splash)

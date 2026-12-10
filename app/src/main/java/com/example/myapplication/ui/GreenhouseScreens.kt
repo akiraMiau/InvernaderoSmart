@@ -39,8 +39,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.BackHandler
+import com.example.myapplication.R
 import com.example.myapplication.data.AppColorScheme
 import com.example.myapplication.data.AppPreferences
 import com.example.myapplication.data.AppTheme
@@ -136,7 +138,7 @@ fun MainGreenhouseScreen(
                                 modifier = Modifier.padding(end = 8.dp)
                             ) {
                                 Text(
-                                    text = if (uiState.isSimulationMode) "Sim" else "BT",
+                                    text = if (uiState.isSimulationMode) "Sim" else "Cloud",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(end = 4.dp)
@@ -145,7 +147,7 @@ fun MainGreenhouseScreen(
                                     checked = uiState.isSimulationMode,
                                     onCheckedChange = {
                                         viewModel.setSimulationMode(it)
-                                        viewModel.showSnackbar(if (it) "Modo Simulación activado" else "Modo Bluetooth activado")
+                                        viewModel.showSnackbar(if (it) "Modo Simulación activado" else "Modo Cloud (Firebase) activado")
                                     }
                                 )
                             }
@@ -175,7 +177,7 @@ fun MainGreenhouseScreen(
                         NavigationBarItem(
                             selected = selectedTab == 3,
                             onClick = { selectedTab = 3 },
-                            icon = { Icon(Icons.Default.Bluetooth, contentDescription = "Pestaña Conexión Bluetooth") },
+                            icon = { Icon(Icons.Default.Cloud, contentDescription = "Pestaña Conexión Cloud") },
                             label = { Text("Conexión") }
                         )
                         NavigationBarItem(
@@ -220,22 +222,9 @@ fun MainGreenhouseScreen(
                         )
                         3 -> ConnectionTab(
                             uiState = uiState,
-                            pairedDevices = viewModel.getPairedBluetoothDevices(),
-                            onConnectDevice = { device ->
-                                viewModel.connectToBluetoothDevice(device)
-                                viewModel.showSnackbar("Conectando con dispositivo Bluetooth...")
-                            },
-                            onDisconnect = {
-                                viewModel.disconnectBluetooth()
-                                viewModel.showSnackbar("Bluetooth desconectado")
-                            },
                             onToggleSimulation = {
                                 viewModel.setSimulationMode(it)
-                                viewModel.showSnackbar(if (it) "Modo Simulación activado" else "Buscando dispositivos físicos")
-                            },
-                            onRetryConnection = {
-                                viewModel.clearError()
-                                viewModel.showSnackbar("Reintentando conexión Bluetooth...")
+                                viewModel.showSnackbar(if (it) "Modo Simulación activado" else "Modo Cloud (Firebase) activado")
                             }
                         )
                         4 -> ProfileTab(
@@ -563,8 +552,8 @@ fun LoginContent(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Default.Eco,
-                contentDescription = "Ícono de la aplicación",
+                painter = painterResource(id = R.drawable.ic_invernadero_logo),
+                contentDescription = "Logo Invernadero Smart",
                 modifier = Modifier.size(40.dp),
                 tint = MaterialTheme.colorScheme.primary
             )
@@ -748,8 +737,8 @@ fun RegisterContent(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Default.PersonAdd,
-                contentDescription = "Ícono de registro",
+                painter = painterResource(id = R.drawable.ic_invernadero_logo),
+                contentDescription = "Logo Invernadero Smart",
                 modifier = Modifier.size(36.dp),
                 tint = MaterialTheme.colorScheme.secondary
             )
@@ -917,8 +906,8 @@ fun RecoveryContent(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Default.LockReset,
-                contentDescription = "Recuperar clave",
+                painter = painterResource(id = R.drawable.ic_invernadero_logo),
+                contentDescription = "Logo Invernadero Smart",
                 modifier = Modifier.size(36.dp),
                 tint = Color(0xFFE65100)
             )
@@ -1098,8 +1087,8 @@ fun TutorialScreen(onFinish: () -> Unit) {
             Color(0xFFFF9800)
         ),
         TutorialPageData(
-            "Permisos Críticos de la App",
-            "🔑 Para funcionar correctamente, requerimos acceso a Bluetooth (conectar al Arduino HC-05/ESP32) y Notificaciones (alertas críticas de emergencia).",
+            "Permisos y Conexión Cloud",
+            "🔑 Para funcionar correctamente, requerimos conexión Wi-Fi / Firebase Cloud (sincronización en tiempo real con ESP8266) y Notificaciones (alertas críticas de temperatura).",
             Icons.Default.Security,
             Color(0xFF673AB7)
         )
@@ -1328,9 +1317,9 @@ fun DashboardTab(
 
         item {
             SensorCard(
-                title = "Nivel de Luz (LDR)",
-                value = "${String.format(Locale.US, "%.0f", uiState.lightLevel)} %",
-                subtitle = "Sensor Fotoresistencia Lux",
+                title = "Luminosidad (LDR)",
+                value = "${String.format(Locale.US, "%.0f", uiState.lightLevel)}",
+                subtitle = "Valor Analógico (0 - 1023)",
                 icon = Icons.Default.WbSunny,
                 cardColor = Color(0xFFFFFDE7),
                 iconColor = Color(0xFFF57F17)
@@ -1845,18 +1834,13 @@ fun LineChartCanvas(history: List<SensorReading>) {
 }
 
 // ==========================================
-// PESTAÑA CONEXIÓN (CON ERROR STATE Y EMPTY STATE)
+// PESTAÑA CONEXIÓN (FIREBASE CLOUD RTDB)
 // ==========================================
 
-@SuppressLint("MissingPermission")
 @Composable
 fun ConnectionTab(
     uiState: GreenhouseState,
-    pairedDevices: List<BluetoothDevice>,
-    onConnectDevice: (BluetoothDevice) -> Unit,
-    onDisconnect: () -> Unit,
-    onToggleSimulation: (Boolean) -> Unit,
-    onRetryConnection: () -> Unit
+    onToggleSimulation: (Boolean) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier
@@ -1866,24 +1850,14 @@ fun ConnectionTab(
     ) {
         item {
             Text(
-                "Conexión con Arduino / ESP32",
+                "Conexión Cloud - Firebase RTDB",
                 fontWeight = FontWeight.Bold,
-                fontSize = 20.sp
+                fontSize = 20.sp,
+                color = MaterialTheme.colorScheme.onBackground
             )
         }
 
-        // Estado de Error
-        uiState.errorMessage?.let { error ->
-            item {
-                ErrorStateView(
-                    title = "Fallo al Conectar con Bluetooth",
-                    description = error,
-                    onRetry = onRetryConnection
-                )
-            }
-        }
-
-        // Estado de Simulación / Conexión Real
+        // Estado de Simulación / Conexión Cloud
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -1897,11 +1871,11 @@ fun ConnectionTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Modo Simulación Interna", fontWeight = FontWeight.Bold)
+                        Text("Modo Simulación Interna", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
                             "Genera datos automáticos sin requerir hardware físico.",
                             fontSize = 12.sp,
-                            color = Color.Gray
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                         )
                     }
                     Switch(
@@ -1912,88 +1886,65 @@ fun ConnectionTab(
             }
         }
 
-        // Lista de Dispositivos Emparejados
+        // Estado de Conexión en la Nube
         item {
-            Text(
-                "Dispositivos Bluetooth Emparejados (HC-05 / ESP32)",
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp
-            )
-        }
-
-        if (pairedDevices.isEmpty()) {
-            item {
-                EmptyStateView(
-                    title = "Sin dispositivos emparejados",
-                    description = "No se encontraron módulos Bluetooth HC-05 o ESP32 emparejados. Asegúrate de encender el Bluetooth y vincular tu dispositivo desde los Ajustes del sistema.",
-                    icon = Icons.Default.BluetoothSearching
-                )
-            }
-        } else {
-            items(pairedDevices) { device ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
-                    border = CardDefaults.outlinedCardBorder(),
-                    modifier = Modifier.fillMaxWidth()
+            val isOk = uiState.isConnected || uiState.isSimulationMode
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isOk) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .padding(14.dp)
-                            .fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                device.name ?: "Dispositivo sin nombre",
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(device.address, fontSize = 12.sp, color = Color.Gray)
-                        }
-
-                        Button(
-                            onClick = { onConnectDevice(device) },
-                            enabled = !uiState.isConnected || uiState.connectedDeviceName != device.name
-                        ) {
-                            Text("Conectar")
-                        }
-                    }
+                    Icon(
+                        imageVector = if (isOk) Icons.Default.CloudDone else Icons.Default.CloudOff,
+                        contentDescription = "Estado Cloud",
+                        tint = if (isOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = uiState.connectedDeviceName ?: if (uiState.isSimulationMode) "Modo Simulación Activo" else "Desconectado de la Nube",
+                        fontWeight = FontWeight.Bold,
+                        color = if (isOk) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "URL: https://invernaderosmart-3de85-default-rtdb.firebaseio.com/",
+                        fontSize = 11.sp,
+                        color = if (isOk) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }
 
-        if (uiState.isConnected) {
-            item {
-                Button(
-                    onClick = onDisconnect,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Desconectar Bluetooth")
-                }
-            }
-        }
-
-        // Guía de Comandos Serie
+        // Guía de Sincronización Realtime Database
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFECEFF1)),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp)
                 ) {
                     Text(
-                        "🔌 Protocolo de Comunicación Arduino",
+                        "☁️ Sincronización Cloud con ESP8266",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
+                        fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        "• Arduino envía a App: TEMP:28.5,HUM:60.0,LIGHT:75.0,HATCH:1\n" +
-                                "• App envía a Arduino: MODE:AUTO | MODE:MANUAL | HATCH:OPEN | HATCH:CLOSE | THRESHOLD:30.0",
+                        "• Lectura de Sensores (ESP8266 ➔ App): /invernadero/lectura\n" +
+                                "• Control Remoto (App ➔ ESP8266): /invernadero/control\n" +
+                                "• Wi-Fi y Firebase RTDB activos (sin necesidad de Bluetooth).",
                         fontSize = 12.sp,
-                        color = Color.DarkGray
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                     )
                 }
             }

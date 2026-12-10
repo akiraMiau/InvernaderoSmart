@@ -9,7 +9,6 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.example.myapplication.data.AppPreferences
-import com.example.myapplication.data.BluetoothConnectionManager
 import com.example.myapplication.data.ControlMode
 import com.example.myapplication.data.GreenhouseState
 import com.example.myapplication.data.NotificationHelper
@@ -18,21 +17,30 @@ import com.example.myapplication.data.UserProfile
 import com.example.myapplication.data.UserPreferencesRepository
 import com.example.myapplication.data.AuthRepository
 import com.example.myapplication.data.KeystoreBiometricManager
+import com.example.myapplication.data.FirebaseSensorRepository
+import com.example.myapplication.data.FirebaseSensorData
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import java.util.Locale
+import kotlin.random.Random
 
 class GreenhouseViewModel(application: Application) : AndroidViewModel(application) {
 
     private val notificationHelper = NotificationHelper(application)
-    private val bluetoothManager = BluetoothConnectionManager(application)
+    private val firebaseRepository = FirebaseSensorRepository()
     private val userPreferencesRepository = UserPreferencesRepository(application)
     private val authRepository = AuthRepository()
     private val biometricManager = KeystoreBiometricManager(application)
+    private var simulationJob: Job? = null
+    private var firebaseSensorJob: Job? = null
+    private var firebaseConnectionJob: Job? = null
 
     private val _uiState = MutableStateFlow(GreenhouseState())
     val uiState: StateFlow<GreenhouseState> = _uiState.asStateFlow()
@@ -185,43 +193,122 @@ class GreenhouseViewModel(application: Application) : AndroidViewModel(applicati
             e.printStackTrace()
         }
 
-        // Iniciar simulación por defecto
+        // Iniciar simulación u operaciones en la nube por defecto según isSimulationMode
         if (_uiState.value.isSimulationMode) {
             startSimulationMode()
+        } else {
+            startFirebaseListeners()
         }
+    }
 
-        // Escuchar datos de Bluetooth
-        viewModelScope.launch {
-            bluetoothManager.incomingData.collect { data ->
-                data?.let { parseIncomingBluetoothData(it) }
+    private fun startFirebaseListeners() {
+        stopFirebaseListeners()
+        if (_uiState.value.isSimulationMode) return
+
+        firebaseSensorJob = viewModelScope.launch {
+            firebaseRepository.sensorDataFlow.collect { sensorData ->
+                if (!_uiState.value.isSimulationMode) {
+                    processFirebaseSensorData(sensorData)
+                }
             }
         }
 
-        viewModelScope.launch {
-            bluetoothManager.isConnected.collect { connected ->
-                _uiState.update { it.copy(isConnected = connected) }
+        firebaseConnectionJob = viewModelScope.launch {
+            firebaseRepository.connectionStateFlow.collect { connected ->
+                if (!_uiState.value.isSimulationMode) {
+                    if (!connected) {
+                        _uiState.update {
+                            it.copy(
+                                isConnected = false,
+                                connectedDeviceName = "Desconectado de la Nube"
+                            )
+                        }
+                    } else {
+                        val currentName = _uiState.value.connectedDeviceName
+                        val isDataReady = _uiState.value.isConnected
+                        if (!isDataReady || currentName == null || currentName == "Desconectado de la Nube") {
+                            _uiState.update {
+                                it.copy(
+                                    isConnected = false,
+                                    connectedDeviceName = "Firebase conectado. Esperando datos del ESP8266"
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
 
-        viewModelScope.launch {
-            bluetoothManager.connectedDeviceName.collect { deviceName ->
-                _uiState.update { it.copy(connectedDeviceName = deviceName) }
+    private fun stopFirebaseListeners() {
+        firebaseSensorJob?.cancel()
+        firebaseSensorJob = null
+        firebaseConnectionJob?.cancel()
+        firebaseConnectionJob = null
+    }
+
+    private fun processFirebaseSensorData(sensorData: FirebaseSensorData) {
+        val temp = sensorData.temperature
+        val hum = sensorData.humidity
+        val light = sensorData.lightLevel
+        val hatch = sensorData.hatchOpen
+        val auto = sensorData.modoAuto
+
+        if (temp != null && hum != null && light != null) {
+            processNewReading(temp, hum, light, reportedHatchStatus = hatch ?: _uiState.value.hatchOpen)
+            if (auto != null) {
+                val expectedMode = if (auto) ControlMode.AUTOMATIC else ControlMode.MANUAL
+                if (_uiState.value.controlMode != expectedMode) {
+                    _uiState.update { it.copy(controlMode = expectedMode) }
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isConnected = true,
+                    connectedDeviceName = "ESP8266 Cloud (RTDB)"
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    isConnected = false,
+                    connectedDeviceName = "Firebase conectado. Esperando datos del ESP8266"
+                )
             }
         }
     }
 
     private fun startSimulationMode() {
-        bluetoothManager.startSimulation { reading, _ ->
-            processNewReading(reading.temperature, reading.humidity, reading.lightLevel)
+        stopSimulation()
+        _uiState.update { it.copy(isConnected = true, connectedDeviceName = "Modo Simulación") }
+        simulationJob = viewModelScope.launch {
+            while (isActive) {
+                delay(3000)
+                val current = _uiState.value
+                val newTemp = (current.temperature + (Random.nextFloat() * 1.2f - 0.5f)).coerceIn(18.0f, 42.0f)
+                val newHum = (current.humidity + (Random.nextFloat() * 2.0f - 1.0f)).coerceIn(30.0f, 95.0f)
+                val newLight = (current.lightLevel + (Random.nextFloat() * 4.0f - 2.0f)).coerceIn(10.0f, 100.0f)
+                processNewReading(newTemp, newHum, newLight)
+            }
         }
     }
 
-    private fun processNewReading(temp: Float, hum: Float, light: Float) {
+    private fun stopSimulation() {
+        simulationJob?.cancel()
+        simulationJob = null
+    }
+
+    private fun processNewReading(
+        temp: Float,
+        hum: Float,
+        light: Float,
+        reportedHatchStatus: Boolean? = null
+    ) {
         val currentState = _uiState.value
 
         // Decisión de escotilla en MODO AUTOMÁTICO
-        var hatchStatus = currentState.hatchOpen
-        if (currentState.controlMode == ControlMode.AUTOMATIC) {
+        var hatchStatus = reportedHatchStatus ?: currentState.hatchOpen
+        if (reportedHatchStatus == null && currentState.controlMode == ControlMode.AUTOMATIC) {
             val shouldOpen = temp >= currentState.tempThreshold
             if (shouldOpen != hatchStatus) {
                 hatchStatus = shouldOpen
@@ -287,8 +374,7 @@ class GreenhouseViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
 
-            _uiState.update { it.copy(hatchOpen = hatch) }
-            processNewReading(temp, hum, light)
+            processNewReading(temp, hum, light, reportedHatchStatus = hatch)
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -296,30 +382,31 @@ class GreenhouseViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setControlMode(mode: ControlMode) {
         _uiState.update { it.copy(controlMode = mode) }
-        val modeCmd = if (mode == ControlMode.AUTOMATIC) "MODE:AUTO" else "MODE:MANUAL"
-        bluetoothManager.sendCommand(modeCmd)
+        val isAuto = mode == ControlMode.AUTOMATIC
+        firebaseRepository.setModoAuto(isAuto)
     }
 
     fun toggleHatchManual(open: Boolean) {
         if (_uiState.value.controlMode == ControlMode.MANUAL) {
             _uiState.update { it.copy(hatchOpen = open) }
-            val hatchCmd = if (open) "HATCH:OPEN" else "HATCH:CLOSE"
-            bluetoothManager.sendCommand(hatchCmd)
-            notificationHelper.sendHatchAlert(open, "Control Manual desde App Android")
+            firebaseRepository.setAbrirManual(open)
+            notificationHelper.sendHatchAlert(open, "Control Manual desde App Android (Firebase)")
         }
     }
 
     fun updateTemperatureThreshold(newThreshold: Float) {
         _uiState.update { it.copy(tempThreshold = newThreshold) }
-        bluetoothManager.sendCommand("THRESHOLD:${String.format(Locale.US, "%.1f", newThreshold)}")
+        firebaseRepository.setTempThreshold(newThreshold)
     }
 
     fun setSimulationMode(enabled: Boolean) {
         _uiState.update { it.copy(isSimulationMode = enabled) }
         if (enabled) {
+            stopFirebaseListeners()
             startSimulationMode()
         } else {
-            bluetoothManager.stopSimulation()
+            stopSimulation()
+            startFirebaseListeners()
         }
     }
 
@@ -570,21 +657,20 @@ class GreenhouseViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun getPairedBluetoothDevices(): List<BluetoothDevice> {
-        return bluetoothManager.getPairedDevices()
+        return emptyList()
     }
 
     fun connectToBluetoothDevice(device: BluetoothDevice) {
         setSimulationMode(false)
-        bluetoothManager.connectToDevice(device)
+        showSnackbar("Sincronización Cloud con Firebase RTDB activa")
     }
 
     fun disconnectBluetooth() {
-        bluetoothManager.disconnect()
+        showSnackbar("Conectado a Firebase Cloud")
     }
 
     override fun onCleared() {
         super.onCleared()
-        bluetoothManager.disconnect()
-        bluetoothManager.stopSimulation()
+        stopSimulation()
     }
 }
